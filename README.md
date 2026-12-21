@@ -1,16 +1,33 @@
-# dose_dart_version
+# Dose Estimate
 
-A new Flutter project.
+RPP-742 task-based dose assessment and containment analysis.
 
-## Getting Started
+This repository is a Tauri v2 + React + TypeScript + Vite application. The same frontend runs as a desktop app and as a standalone web app, including Safari on iPad.
 
-This project is a starting point for a Flutter application.
+## Run the web app
 
-A few resources to get you started if this is your first Flutter project:
+```bash
+npm install
+npm run dev
+```
 
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
+Open the local Vite URL. Use `?tab=containment` to open the containment tab, or `?loadQa=test1_basic_respiratory.json` to load a QA scenario from `public/qa/`.
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## Run the desktop app
+
+```bash
+npm install
+npm run tauri:dev
+```
+
+## Verify
+
+```bash
+npm test
+npm run build
+cd src-tauri && cargo check
+```
+
+## Regulatory basis
+
+Dose, DAC, ALI, air-immersion, contamination, and bioassay calculations follow 10 CFR 835 Appendices A, C, and D, plus the RPP-742 / HPP 9.1 worksheet methods. Calculation code lives in `src/calc/` and is covered by Vitest.
