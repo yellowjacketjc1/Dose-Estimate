@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CONFINEMENT_TYPES,
   DISPERSIBILITY_TYPES,
@@ -20,7 +20,6 @@ import {
   TRIGGER_LABELS,
   calculateTaskTotals,
   computeGlobalTriggers,
-  computeNuclideDose,
   computeTriggerReasons,
   emptyExtremity,
   emptyNuclide,
@@ -58,12 +57,6 @@ const CONFINEMENT_OPTIONS = [
   { label: 'Glovebox / hot cell', value: 0.01 },
   { label: 'Custom', value: -1 },
 ];
-
-function levelFor(value: number, warn: number, danger: number): 'ok' | 'warn' | 'danger' {
-  if (value > danger) return 'danger';
-  if (value > warn) return 'warn';
-  return 'ok';
-}
 
 export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -247,7 +240,7 @@ export function App() {
         <div className="actions">
           {tab === 'dose' && (
             <button className="btn" onClick={newEstimate}>
-              New
+              Reset
             </button>
           )}
           <button className="btn" onClick={() => fileRef.current?.click()}>
@@ -365,35 +358,48 @@ export function App() {
 
             <main className="main">
               {activeIdx < 0 || !activeTask || !activeTotals ? (
-                <SummaryView
+                <>
+                  <div className="telemetry-mobile">
+                    <div className="telemetry-card">
+                      <SummaryTelemetry estimate={estimate} triggers={triggers} />
+                    </div>
+                  </div>
+                  <SummaryView
                   estimate={estimate}
                   triggers={finalTriggers}
                   reasons={reasons}
                   justifications={estimate.overrideJustifications}
                   onToggle={requestOverride}
                 />
+                </>
               ) : (
-                <TaskEditor
-                  task={activeTask}
-                  totals={activeTotals}
-                  compactReadout={<TaskReadout task={activeTask} totals={activeTotals} compact />}
-                  onChange={(next) => updateTask(activeIdx, next)}
-                  onRemove={() => {
-                    updateEstimate((prev) => ({
-                      ...prev,
-                      tasks: prev.tasks.filter((_, i) => i !== activeIdx),
-                    }));
-                    setActiveIdx(-1);
-                  }}
-                />
+                <>
+                  <div className="telemetry-mobile">
+                    <div className="telemetry-card">
+                      <DoseTelemetry task={activeTask} totals={activeTotals} />
+                    </div>
+                  </div>
+                  <TaskEditor
+                    task={activeTask}
+                    totals={activeTotals}
+                    onChange={(next) => updateTask(activeIdx, next)}
+                    onRemove={() => {
+                      updateEstimate((prev) => ({
+                        ...prev,
+                        tasks: prev.tasks.filter((_, i) => i !== activeIdx),
+                      }));
+                      setActiveIdx(-1);
+                    }}
+                  />
+                </>
               )}
             </main>
 
-            <aside className="readout">
+            <aside className="telemetry">
               {activeTask && activeTotals ? (
-                <TaskReadout task={activeTask} totals={activeTotals} />
+                <DoseTelemetry task={activeTask} totals={activeTotals} />
               ) : (
-                <SummaryReadout estimate={estimate} triggers={triggers} />
+                <SummaryTelemetry estimate={estimate} triggers={triggers} />
               )}
             </aside>
           </div>
@@ -448,169 +454,357 @@ export function App() {
   );
 }
 
+function Hint({ text }: { text: string }) {
+  return (
+    <span className="hint" tabIndex={0} onMouseDown={(e) => e.preventDefault()} onClick={(e) => e.stopPropagation()}>
+      <span className="hint-mark" aria-hidden="true">i</span>
+      <span className="hint-pop">{text}</span>
+    </span>
+  );
+}
+
+function tone(value: number, warnAt: number, limit: number): '' | 'warn' | 'danger' {
+  if (value > limit) return 'danger';
+  if (value > warnAt) return 'warn';
+  return '';
+}
+
+function TriggerBar({
+  label,
+  status,
+  note,
+  fraction,
+  level,
+}: {
+  label: string;
+  status: string;
+  note?: string;
+  fraction: number;
+  level: '' | 'warn' | 'danger';
+}) {
+  return (
+    <div className={`trigger-row ${level}`}>
+      <header>
+        <b>{label}</b>
+        <em>{status}</em>
+      </header>
+      <div className="bar">
+        <i style={{ width: `${Math.min(100, Math.max(0, fraction * 100))}%` }} />
+      </div>
+      {note ? <p className="trigger-note">{note}</p> : null}
+    </div>
+  );
+}
+
+function DoseTelemetry({
+  task,
+  totals,
+}: {
+  task: TaskData;
+  totals: ReturnType<typeof calculateTaskTotals>;
+}) {
+  const tede = totals.individualEffective;
+  const internal = task.workers > 0 ? totals.collectiveInternal / task.workers : 0;
+  const external = task.workers > 0 ? totals.collectiveExternal / task.workers : 0;
+  const dacHrs = totals.totalDacFractionWithResp * task.hours;
+  const air = tone(dacHrs, 12, 40);
+  const alara = tone(tede, 250, 500);
+  const effectiveC = task.mpifC === -1 ? (task.mpifCCustom ?? 0) : task.mpifC;
+  return (
+    <>
+      <div className={`hero ${alara}`}>
+        <div className="hero-label">Total TEDE</div>
+        <div className="hero-value">{formatDose(tede)}</div>
+        <div className="hero-unit">mrem per person</div>
+      </div>
+      <div className="stat-grid">
+        <div className={`stat ${tone(internal, 40, 100)}`}>
+          <span>Internal CEDE</span>
+          <strong>{formatDose(internal)} mrem</strong>
+          <span className="num">{formatNumber(dacHrs)} DAC-hr</span>
+        </div>
+        <div className="stat">
+          <span>External DDE</span>
+          <strong>{formatDose(external)} mrem</strong>
+        </div>
+        <div className={`stat ${tone(totals.individualExtremity, 500, 5000)}`}>
+          <span>Extremity / skin</span>
+          <strong>{formatDose(totals.individualExtremity)} mrem</strong>
+        </div>
+        <div className="stat">
+          <span>mPIF</span>
+          <strong>{totals.mPIF > 0 ? totals.mPIF.toExponential(2) : '—'}</strong>
+        </div>
+      </div>
+      <TriggerBar
+        label="Air sampling"
+        status={air === 'danger' ? 'Required' : air === 'warn' ? 'Approaching' : 'Not indicated'}
+        note="Fires above 40 protected DAC-hours, or when a respirator is prescribed."
+        fraction={dacHrs / 40}
+        level={air}
+      />
+      <TriggerBar
+        label="ALARA review"
+        status={alara === 'danger' ? 'Required' : alara === 'warn' ? 'Approaching' : 'Not indicated'}
+        note="Individual total effective dose review starts above 500 mrem."
+        fraction={tede / 500}
+        level={alara}
+      />
+      <details className="formula">
+        <summary>10 CFR 835 formulas and assumptions</summary>
+        <pre>{`mPIF = 1e-6 × R × C × D × O × S × U
+     = 1e-6 × ${task.mpifR ?? '—'} × ${effectiveC || '—'} × ${task.mpifD || '—'} × 1 × ${task.mpifS || '—'} × ${task.mpifU || '—'}
+     = ${totals.mPIF > 0 ? totals.mPIF.toExponential(3) : 'not set'}
+
+C_air (µCi/mL) = (dpm/100 cm² ÷ 100) × mPIF × 1/100 × 1/2.22e6
+DAC fraction = C_air / (DAC × PFE)
+CEDE = DAC fraction × (person-hours / 2000) × 5000 / PFR
+DDE  = dose rate × person-hours
+A respirator (PFR > 1) multiplies both doses by 1.15.
+One DAC-year is 2,000 hours and 5,000 mrem.`}</pre>
+      </details>
+    </>
+  );
+}
+
+function SummaryTelemetry({
+  estimate,
+  triggers,
+}: {
+  estimate: EstimateFile;
+  triggers: ReturnType<typeof computeGlobalTriggers>;
+}) {
+  const tede = triggers.totalIndividualEffectiveDose;
+  const alara = triggers.alaraReview ? 'danger' : tone(tede, 250, 500);
+  const air = triggers.airSampling ? 'danger' : tone(triggers.maxDacHrsWithResp, 12, 40);
+  return (
+    <>
+      <div className={`hero ${alara}`}>
+        <div className="hero-label">Total TEDE</div>
+        <div className="hero-value">{formatDose(tede)}</div>
+        <div className="hero-unit">mrem across {estimate.tasks.length} {estimate.tasks.length === 1 ? 'task' : 'tasks'}</div>
+      </div>
+      <div className="stat-grid">
+        <div className="stat">
+          <span>Collective</span>
+          <strong>{formatDose(triggers.totalCollectiveDose)}</strong>
+          <span>person-mrem</span>
+        </div>
+        <div className={`stat ${tone(triggers.maxDacHrsWithResp, 12, 40)}`}>
+          <span>Max DAC-hours</span>
+          <strong>{formatNumber(triggers.maxDacHrsWithResp)}</strong>
+        </div>
+      </div>
+      <TriggerBar
+        label="Air sampling"
+        status={triggers.airSampling ? 'Required' : 'Not indicated'}
+        fraction={triggers.maxDacHrsWithResp / 40}
+        level={air}
+      />
+      <TriggerBar
+        label="ALARA review"
+        status={triggers.alaraReview ? 'Required' : 'Not indicated'}
+        fraction={tede / 500}
+        level={alara}
+      />
+    </>
+  );
+}
+
 function TaskEditor({
   task,
   totals,
-  compactReadout,
   onChange,
   onRemove,
 }: {
   task: TaskData;
   totals: ReturnType<typeof calculateTaskTotals>;
-  compactReadout: ReactNode;
   onChange: (task: TaskData) => void;
   onRemove: () => void;
 }) {
   const set = (patch: Partial<TaskData>) => onChange({ ...task, ...patch });
   return (
     <>
-      <div className="compact-readout">{compactReadout}</div>
-      <div className="card">
+      <section className="card">
+        <h3>This task</h3>
+        <p className="lede">Name the work, then say who is there and for how long.</p>
         <div className="grid-2">
           <div className="stack">
-            <label>Task title</label>
-            <input value={task.title} onChange={(e) => set({ title: e.target.value })} />
+            <label>Task</label>
+            <input value={task.title} placeholder="What are they doing?" onChange={(e) => set({ title: e.target.value })} />
           </div>
           <div className="stack">
             <label>Location</label>
-            <input value={task.location} onChange={(e) => set({ location: e.target.value })} />
-          </div>
-        </div>
-        <div style={{ marginTop: 12 }}>
-          <button className="btn" onClick={onRemove}>
-            Remove task
-          </button>
-        </div>
-      </div>
-
-      <section className="card">
-        <h3>Time</h3>
-        <div className="grid-3">
-          <div className="stack">
-            <label>Workers</label>
-            <input
-              className="num"
-              inputMode="numeric"
-              value={task.workers}
-              onChange={(e) => set({ workers: Math.max(0, Number(e.target.value) || 0) })}
-            />
+            <input value={task.location} placeholder="Room or hood" onChange={(e) => set({ location: e.target.value })} />
           </div>
           <div className="stack">
-            <label>Hours each</label>
-            <input
-              className="num"
-              inputMode="decimal"
-              value={task.hours}
-              onChange={(e) => set({ hours: Math.max(0, Number(e.target.value) || 0) })}
-            />
+            <label>People</label>
+            <input className="num" inputMode="numeric" value={task.workers} onChange={(e) => set({ workers: Math.max(0, Number(e.target.value) || 0) })} />
           </div>
           <div className="stack">
-            <label>Person-hours</label>
-            <input className="num" readOnly value={formatNumber(totals.personHours)} />
+            <label>Hours each <span className="unit">hr</span></label>
+            <input className="num" inputMode="decimal" value={task.hours} onChange={(e) => set({ hours: Math.max(0, Number(e.target.value) || 0) })} />
           </div>
         </div>
+        <p className="quiet">{formatNumber(totals.personHours)} person-hours</p>
+        <button className="btn" onClick={onRemove}>Remove task</button>
       </section>
 
       <section className="card">
-        <h3>mPIF</h3>
-        <div className="stack">
-          <label>Release factor (R)</label>
-          <div className="choice-row">
-            {RELEASE_OPTIONS.map((opt) => (
-              <button
-                key={opt.label}
-                className={`choice ${task.mpifR === opt.value ? 'active' : ''}`}
-                onClick={() => set({ mpifR: opt.value })}
-              >
-                {opt.label} · {opt.value}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="stack" style={{ marginTop: 10 }}>
-          <label>Confinement (C)</label>
-          <div className="choice-row">
-            {CONFINEMENT_OPTIONS.map((opt) => (
-              <button
-                key={opt.label}
-                className={`choice ${task.mpifC === opt.value ? 'active' : ''}`}
-                onClick={() => set({ mpifC: opt.value })}
-              >
-                {opt.value === -1 ? opt.label : `${opt.label} · ${opt.value}`}
-              </button>
-            ))}
-          </div>
-        </div>
-        {task.mpifC === -1 && (
-          <div className="stack" style={{ marginTop: 10 }}>
-            <label>Custom C</label>
+        <h3>Contamination</h3>
+        <p className="lede">Pick the nuclide and the loose surface activity. Dose stays at zero until an airborne factor is set below.</p>
+        {task.nuclides.map((n, i) => (
+          <div className="nuclide-row" key={i}>
+            <input
+              list="nuclide-options"
+              aria-label="Nuclide"
+              placeholder="Nuclide"
+              value={n.name ?? ''}
+              onChange={(e) => {
+                const nuclides = task.nuclides.slice();
+                nuclides[i] = { ...n, name: e.target.value || null };
+                set({ nuclides });
+              }}
+            />
             <input
               className="num"
-              value={task.mpifCCustom ?? ''}
-              onChange={(e) => set({ mpifCCustom: Number(e.target.value) || null })}
+              aria-label="Contamination"
+              placeholder="dpm/100 cm²"
+              value={n.contam || ''}
+              onChange={(e) => {
+                const nuclides = task.nuclides.slice();
+                nuclides[i] = { ...n, contam: Number(e.target.value) || 0 };
+                set({ nuclides });
+              }}
             />
+            {n.name === 'Other' ? (
+              <input
+                className="num"
+                aria-label="Custom DAC"
+                placeholder="DAC"
+                value={n.customDAC ?? ''}
+                onChange={(e) => {
+                  const nuclides = task.nuclides.slice();
+                  nuclides[i] = { ...n, customDAC: Number(e.target.value) || null };
+                  set({ nuclides });
+                }}
+              />
+            ) : (
+              <input className="num" readOnly aria-label="DAC" value={n.name ? formatSci(getDAC(n)) : ''} placeholder="DAC" />
+            )}
+            <button className="btn" onClick={() => set({ nuclides: task.nuclides.filter((_, idx) => idx !== i) })}>Remove</button>
           </div>
-        )}
-        <div className="grid-3" style={{ marginTop: 10 }}>
+        ))}
+        <button className="btn" onClick={() => set({ nuclides: [...task.nuclides, emptyNuclide()] })}>Add nuclide</button>
+      </section>
+
+      <details className="fold" open={totals.mPIF <= 0}>
+        <summary>
+          Airborne factor (mPIF)
+          <Hint text="How much loose contamination becomes airborne. mPIF = 1e-6 × release × confinement × dispersibility × special form × uncertainty. Occupancy is fixed at 1 for a task estimate." />
+        </summary>
+        <div className="grid-2">
           <div className="stack">
-            <label>Dispersibility (D)</label>
-            <select value={task.mpifD || ''} onChange={(e) => set({ mpifD: Number(e.target.value) })}>
-              <option value="">Select</option>
-              <option value={1}>No added dispersibility (1)</option>
-              <option value={10}>Enhanced dispersibility (10)</option>
-            </select>
-          </div>
-          <div className="stack">
-            <label>Uncertainty (U)</label>
-            <select value={task.mpifU || ''} onChange={(e) => set({ mpifU: Number(e.target.value) })}>
-              <option value="">Select</option>
-              {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
+            <label>Release <Hint text="How readily the material leaves its form. Gases are 1. Encapsulated material does not become airborne." /></label>
+            <select value={task.mpifR ?? ''} onChange={(e) => set({ mpifR: e.target.value === '' ? null : Number(e.target.value) })}>
+              <option value="">Choose</option>
+              {RELEASE_OPTIONS.map((opt) => (
+                <option key={opt.label} value={opt.value}>{opt.label} ({opt.value})</option>
               ))}
             </select>
           </div>
           <div className="stack">
-            <label>Special form (S)</label>
+            <label>Confinement <Hint text="How well the work is enclosed. Open bench is 100. A glovebox is 0.01." /></label>
+            <select value={task.mpifC || ''} onChange={(e) => set({ mpifC: Number(e.target.value) })}>
+              <option value="">Choose</option>
+              {CONFINEMENT_OPTIONS.map((opt) => (
+                <option key={opt.label} value={opt.value}>{opt.label}{opt.value === -1 ? '' : ` (${opt.value})`}</option>
+              ))}
+            </select>
+          </div>
+          {task.mpifC === -1 && (
+            <div className="stack">
+              <label>Custom confinement</label>
+              <input className="num" value={task.mpifCCustom ?? ''} onChange={(e) => set({ mpifCCustom: Number(e.target.value) || null })} />
+            </div>
+          )}
+          <div className="stack">
+            <label>Dispersibility</label>
+            <select value={task.mpifD || ''} onChange={(e) => set({ mpifD: Number(e.target.value) })}>
+              <option value="">Choose</option>
+              <option value={1}>Ordinary (1)</option>
+              <option value={10}>Extra dusty (10)</option>
+            </select>
+          </div>
+          <div className="stack">
+            <label>Special form <Hint text="Sealed special-form sources use 0.1. Everything else is 1." /></label>
             <select value={task.mpifS || ''} onChange={(e) => set({ mpifS: Number(e.target.value) })}>
-              <option value="">Select</option>
+              <option value="">Choose</option>
+              <option value={1}>Normal (1)</option>
               <option value={0.1}>Special form (0.1)</option>
-              <option value={1}>Normal form (1.0)</option>
+            </select>
+          </div>
+          <div className="stack">
+            <label>Uncertainty <Hint text="A whole number from 1 to 10. Higher means you are less sure of the source term." /></label>
+            <select value={task.mpifU || ''} onChange={(e) => set({ mpifU: Number(e.target.value) })}>
+              <option value="">Choose</option>
+              {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
+                <option key={n} value={n}>{n}</option>
+              ))}
             </select>
           </div>
         </div>
-        <details className="formula">
-          <summary>mPIF formula</summary>
-          <pre>{`mPIF = 1e-6 × R × C × D × O × S × U
-= 1e-6 × ${task.mpifR ?? '—'} × ${task.mpifC === -1 ? task.mpifCCustom ?? '—' : task.mpifC} × ${task.mpifD} × 1 × ${task.mpifS} × ${task.mpifU}
-= ${totals.mPIF > 0 ? totals.mPIF.toExponential(3) : 'not set'}`}</pre>
-        </details>
-      </section>
+        <p className="quiet">mPIF {totals.mPIF > 0 ? totals.mPIF.toExponential(2) : 'is not set yet'}</p>
+      </details>
 
       <section className="card">
-        <h3>External dose</h3>
+        <h3>External dose rate</h3>
+        <p className="lede">Whole-body rate at the work position, before any respirator time penalty.</p>
         <div className="stack">
-          <label>Dose rate (mrem/hr)</label>
-          <input
-            className="num"
-            inputMode="decimal"
-            value={task.doseRate}
-            onChange={(e) => set({ doseRate: Math.max(0, Number(e.target.value) || 0) })}
-          />
+          <label>Dose rate <span className="unit">mrem/hr</span></label>
+          <input className="num" inputMode="decimal" value={task.doseRate || ''} onChange={(e) => set({ doseRate: Math.max(0, Number(e.target.value) || 0) })} />
         </div>
-        <details className="formula">
-          <summary>External dose formula</summary>
-          <pre>{`Collective = dose rate × person-hours × respirator penalty
-= ${task.doseRate} × ${totals.personHours} × ${totals.respiratorPenalty}
-= ${formatDose(totals.collectiveExternal)} mrem`}</pre>
-        </details>
       </section>
 
-      <section className="card">
-        <h3>Extremity / skin</h3>
+      <details className="fold" open={task.pfe !== 1 || task.pfr !== 1}>
+        <summary>
+          Protection
+          <Hint text="Engineering controls (PFE) and the respirator assigned protection factor (PFR) divide the airborne dose. A respirator also adds a 15% time penalty." />
+        </summary>
+        <div className="grid-2">
+          <div className="stack">
+            <label>Engineering (PFE)</label>
+            <select value={task.pfe} onChange={(e) => set({ pfe: Number(e.target.value) })}>
+              <option value={1}>None (1)</option>
+              <option value={1000}>Type I hood (1,000)</option>
+              <option value={100000}>Type II (100,000)</option>
+            </select>
+          </div>
+          <div className="stack">
+            <label>Respirator (PFR) <Hint text="Assigned protection factor. None is 1, an air-purifying respirator is 50, and a powered air-purifying respirator is 1,000." /></label>
+            <select value={[1, 50, 1000].includes(task.pfr) ? task.pfr : ''} onChange={(e) => set({ pfr: Number(e.target.value) })}>
+              {![1, 50, 1000].includes(task.pfr) && <option value="">Imported {task.pfr}</option>}
+              <option value={1}>None (1)</option>
+              <option value={50}>APR (50)</option>
+              <option value={1000}>PAPR (1,000)</option>
+            </select>
+          </div>
+        </div>
+        {task.mpifC > 0 && task.mpifC <= 0.1 && task.pfe === 1 && (
+          <div className="notice warn" style={{ marginTop: 10 }}>This work is well enclosed, but no engineering control is selected.</div>
+        )}
+        {![1, 50, 1000].includes(task.pfr) && (
+          <div className="notice warn" style={{ marginTop: 10 }}>Imported respirator factor {task.pfr} is still used in the dose.</div>
+        )}
+      </details>
+
+      <details className="fold" open={task.extremities.length > 0}>
+        <summary>
+          Hands and skin
+          <Hint text="Enter a contact dose rate and time. A ring is indicated at 500 mrem. ALARA review for the extremity starts at 5,000 mrem." />
+        </summary>
         {task.extremities.map((entry, i) => (
-          <div className="extremity-row" key={i}>
+          <div className="nuclide-row" key={i}>
             <input
               list="nuclide-options"
               placeholder="Nuclide"
@@ -621,294 +815,30 @@ function TaskEditor({
                 set({ extremities });
               }}
             />
-            <input
-              className="num"
-              placeholder="mrem/hr"
-              value={entry.doseRate}
-              onChange={(e) => {
-                const extremities = task.extremities.slice();
-                extremities[i] = { ...entry, doseRate: Number(e.target.value) || 0 };
-                set({ extremities });
-              }}
-            />
-            <input
-              className="num"
-              placeholder="hours"
-              value={entry.time}
-              onChange={(e) => {
-                const extremities = task.extremities.slice();
-                extremities[i] = { ...entry, time: Number(e.target.value) || 0 };
-                set({ extremities });
-              }}
-            />
-            <button
-              className="btn"
-              onClick={() => set({ extremities: task.extremities.filter((_, idx) => idx !== i) })}
-            >
-              Remove
-            </button>
+            <input className="num" placeholder="mrem/hr" value={entry.doseRate || ''} onChange={(e) => {
+              const extremities = task.extremities.slice();
+              extremities[i] = { ...entry, doseRate: Number(e.target.value) || 0 };
+              set({ extremities });
+            }} />
+            <input className="num" placeholder="hours" value={entry.time || ''} onChange={(e) => {
+              const extremities = task.extremities.slice();
+              extremities[i] = { ...entry, time: Number(e.target.value) || 0 };
+              set({ extremities });
+            }} />
+            <button className="btn" onClick={() => set({ extremities: task.extremities.filter((_, idx) => idx !== i) })}>Remove</button>
           </div>
         ))}
-        <button className="btn" onClick={() => set({ extremities: [...task.extremities, emptyExtremity()] })}>
-          Add extremity entry
-        </button>
+        <button className="btn" onClick={() => set({ extremities: [...task.extremities, emptyExtremity()] })}>Add entry</button>
         {totals.individualExtremity >= EXTREMITY_DOSIMETRY_THRESHOLD_MREM && (
-          <div className="notice warn" style={{ marginTop: 10 }}>
-            Individual extremity dose is at or above {EXTREMITY_DOSIMETRY_THRESHOLD_MREM} mrem. Ring dosimetry is
-            indicated.
-          </div>
+          <div className="notice warn" style={{ marginTop: 10 }}>Extremity dose is at least 500 mrem. A ring dosimeter is indicated.</div>
         )}
-      </section>
-
-      <section className="card">
-        <h3>Protection factors</h3>
-        <div className="grid-2">
-          <div className="stack">
-            <label>Engineering (PFE)</label>
-            <div className="choice-row">
-              {[
-                [1, 'None'],
-                [1000, 'Type I'],
-                [100000, 'Type II'],
-              ].map(([value, label]) => (
-                <button
-                  key={String(value)}
-                  className={`choice ${task.pfe === value ? 'active' : ''}`}
-                  onClick={() => set({ pfe: Number(value) })}
-                >
-                  {label} · {value}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="stack">
-            <label>Respiratory (PFR)</label>
-            <div className="choice-row">
-              {[
-                [1, 'None'],
-                [50, 'APR'],
-                [1000, 'PAPR'],
-              ].map(([value, label]) => (
-                <button
-                  key={String(value)}
-                  className={`choice ${task.pfr === value ? 'active' : ''}`}
-                  onClick={() => set({ pfr: Number(value) })}
-                >
-                  {label} · {value}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-        {task.mpifC > 0 && task.mpifC <= 0.1 && task.pfe === 1 && (
-          <div className="notice warn" style={{ marginTop: 10 }}>
-            High confinement is selected, but engineering controls are set to none.
-          </div>
-        )}
-        {![1, 1000, 100000].includes(task.pfe) && (
-          <div className="notice warn" style={{ marginTop: 10 }}>
-            Imported PFE {task.pfe} is outside the standard 1 / 1,000 / 100,000 choices and is still used in the dose math.
-          </div>
-        )}
-        {![1, 50, 1000].includes(task.pfr) && (
-          <div className="notice warn" style={{ marginTop: 10 }}>
-            Imported PFR {task.pfr} is outside the standard 1 / 50 / 1,000 choices and is still used in the dose math.
-          </div>
-        )}
-      </section>
-
-      <section className="card">
-        <h3>Internal dose</h3>
-        {task.nuclides.map((n, i) => {
-          const res = computeNuclideDose(n, task);
-          return (
-            <div key={i}>
-              <div className="nuclide-row">
-                <input
-                  list="nuclide-options"
-                  placeholder="Nuclide"
-                  value={n.name ?? ''}
-                  onChange={(e) => {
-                    const nuclides = task.nuclides.slice();
-                    nuclides[i] = { ...n, name: e.target.value || null };
-                    set({ nuclides });
-                  }}
-                />
-                <input
-                  className="num"
-                  placeholder="dpm/100 cm²"
-                  value={n.contam}
-                  onChange={(e) => {
-                    const nuclides = task.nuclides.slice();
-                    nuclides[i] = { ...n, contam: Number(e.target.value) || 0 };
-                    set({ nuclides });
-                  }}
-                />
-                {n.name === 'Other' ? (
-                  <input
-                    className="num"
-                    placeholder="Custom DAC"
-                    value={n.customDAC ?? ''}
-                    onChange={(e) => {
-                      const nuclides = task.nuclides.slice();
-                      nuclides[i] = { ...n, customDAC: Number(e.target.value) || null };
-                      set({ nuclides });
-                    }}
-                  />
-                ) : (
-                  <input className="num" readOnly value={n.name ? formatSci(getDAC(n)) : '—'} />
-                )}
-                <button
-                  className="btn"
-                  onClick={() => set({ nuclides: task.nuclides.filter((_, idx) => idx !== i) })}
-                >
-                  Remove
-                </button>
-              </div>
-              {n.name && (
-                <div className="notice" style={{ marginBottom: 8 }}>
-                  Air {formatSci(res.airConc)} µCi/mL · DAC fraction {formatSci(res.dacFractionEngOnly)} ·{' '}
-                  {formatDose(res.individual)} mrem/person
-                </div>
-              )}
-            </div>
-          );
-        })}
-        <button className="btn" onClick={() => set({ nuclides: [...task.nuclides, emptyNuclide()] })}>
-          Add nuclide
-        </button>
-        <details className="formula">
-          <summary>Internal dose formula</summary>
-          <pre>{`C_air = (contam/100) × mPIF × (1/100) × (1/2.22e6)
-DAC-frac_eng = C_air / (DAC × PFE)
-Collective = DAC-frac_eng × (person-hours/2000) × 5000 / PFR
-Then × 1.15 if a respirator is prescribed.`}</pre>
-        </details>
-      </section>
+      </details>
       <datalist id="nuclide-options">
         {NUCLIDE_NAMES.map((name) => (
           <option key={name} value={name} />
         ))}
       </datalist>
     </>
-  );
-}
-
-function TaskReadout({
-  task,
-  totals,
-  compact = false,
-}: {
-  task: TaskData;
-  totals: ReturnType<typeof calculateTaskTotals>;
-  compact?: boolean;
-}) {
-  const indiv = totals.individualEffective;
-  const dacHrs = totals.totalDacFractionWithResp * task.hours;
-  return (
-    <>
-      {!compact && <div className="section-kicker">Live readout</div>}
-      <Metric label="Individual effective" value={formatDose(indiv)} unit="mrem" level={levelFor(indiv, 250, 500)} pct={indiv / 500} />
-      <Metric
-        label="Collective effective"
-        value={formatDose(totals.collectiveEffective)}
-        unit="person-mrem"
-        level={levelFor(totals.collectiveEffective, 400, 750)}
-        pct={totals.collectiveEffective / 750}
-      />
-      <Metric
-        label="DAC-hours (protected)"
-        value={formatNumber(dacHrs)}
-        unit="DAC-hr"
-        level={levelFor(dacHrs, 40, 200)}
-        pct={dacHrs / 40}
-      />
-      {compact ? null : (
-        <>
-          <Metric label="mPIF" value={totals.mPIF > 0 ? totals.mPIF.toExponential(2) : '—'} />
-          <Metric label="Internal individual" value={formatDose(task.workers ? totals.collectiveInternal / task.workers : 0)} unit="mrem" />
-          <Metric label="External individual" value={formatDose(task.workers ? totals.collectiveExternal / task.workers : 0)} unit="mrem" />
-          <Metric
-            label="Extremity individual"
-            value={formatDose(totals.individualExtremity)}
-            unit="mrem"
-            level={levelFor(totals.individualExtremity, 500, 5000)}
-          />
-        </>
-      )}
-    </>
-  );
-}
-
-function SummaryReadout({
-  estimate,
-  triggers,
-}: {
-  estimate: EstimateFile;
-  triggers: ReturnType<typeof computeGlobalTriggers>;
-}) {
-  return (
-    <>
-      <div className="section-kicker">Estimate totals</div>
-      <Metric
-        label="Individual effective"
-        value={formatDose(triggers.totalIndividualEffectiveDose)}
-        unit="mrem"
-        level={levelFor(triggers.totalIndividualEffectiveDose, 250, 500)}
-        pct={triggers.totalIndividualEffectiveDose / 500}
-      />
-      <Metric
-        label="Collective"
-        value={formatDose(triggers.totalCollectiveDose)}
-        unit="person-mrem"
-        level={levelFor(triggers.totalCollectiveDose, 400, 750)}
-        pct={triggers.totalCollectiveDose / 750}
-      />
-      <Metric
-        label="Max DAC-hours"
-        value={formatNumber(triggers.maxDacHrsWithResp)}
-        unit="DAC-hr"
-        level={levelFor(triggers.maxDacHrsWithResp, 40, 200)}
-      />
-      <div className={`notice ${triggers.alaraReview ? 'warn' : 'ok'}`} style={{ marginTop: 12 }}>
-        ALARA review {triggers.alaraReview ? 'required' : 'not indicated'}
-      </div>
-      <div className={`notice ${triggers.airSampling ? 'warn' : 'ok'}`} style={{ marginTop: 8 }}>
-        Air sampling {triggers.airSampling ? 'required' : 'not indicated'}
-      </div>
-      <p style={{ color: 'var(--ink-3)', fontSize: 12 }}>
-        {estimate.tasks.length} {estimate.tasks.length === 1 ? 'task' : 'tasks'} in this estimate.
-      </p>
-    </>
-  );
-}
-
-function Metric({
-  label,
-  value,
-  unit,
-  level,
-  pct,
-}: {
-  label: string;
-  value: string;
-  unit?: string;
-  level?: 'ok' | 'warn' | 'danger';
-  pct?: number;
-}) {
-  return (
-    <div className={`metric ${level ?? ''}`}>
-      <div className="metric-label">{label}</div>
-      <div className="metric-value">
-        {value}
-        {unit ? <span className="metric-unit">{unit}</span> : null}
-      </div>
-      {pct != null && (
-        <div className={`bar ${level ?? ''}`}>
-          <span style={{ width: `${Math.min(100, Math.max(0, pct * 100))}%` }} />
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -928,24 +858,18 @@ function SummaryView({
   if (estimate.tasks.length === 0) {
     return (
       <div className="empty">
-        <h3>No tasks yet</h3>
-        <p>Add a task to begin the dose estimate.</p>
+        <h3>Start with one task</h3>
+        <p>Add the work on the left. The dose updates as you type.</p>
       </div>
     );
   }
-
   return (
     <>
-      <div className="card">
-        <h3>Task summary</h3>
+      <section className="card">
+        <h3>All tasks</h3>
         <table className="table">
           <thead>
-            <tr>
-              <th>Task</th>
-              <th>Person-hr</th>
-              <th>Individual</th>
-              <th>Collective</th>
-            </tr>
+            <tr><th>Task</th><th>Person-hr</th><th>TEDE</th><th>Collective</th></tr>
           </thead>
           <tbody>
             {estimate.tasks.map((task, i) => {
@@ -961,28 +885,14 @@ function SummaryView({
             })}
           </tbody>
         </table>
-      </div>
-      <TriggerGroup
-        title="Air sampling"
-        keys={['sampling1', 'sampling2', 'sampling3', 'sampling4', 'sampling5', 'camsRequired']}
-        triggers={triggers}
-        reasons={reasons}
-        justifications={justifications}
-        onToggle={onToggle}
-      />
-      <TriggerGroup
-        title="ALARA review"
-        keys={['alara1', 'alara2', 'alara3', 'alara4', 'alara5', 'alara6', 'alara7', 'alara8']}
-        triggers={triggers}
-        reasons={reasons}
-        justifications={justifications}
-        onToggle={onToggle}
-      />
+      </section>
+      <TriggerList title="Air sampling" keys={['sampling1', 'sampling2', 'sampling3', 'sampling4', 'sampling5', 'camsRequired']} triggers={triggers} reasons={reasons} justifications={justifications} onToggle={onToggle} />
+      <TriggerList title="ALARA review" keys={['alara1', 'alara2', 'alara3', 'alara4', 'alara5', 'alara6', 'alara7', 'alara8']} triggers={triggers} reasons={reasons} justifications={justifications} onToggle={onToggle} />
     </>
   );
 }
 
-function TriggerGroup({
+function TriggerList({
   title,
   keys,
   triggers,
@@ -998,24 +908,20 @@ function TriggerGroup({
   onToggle: (key: string, next: boolean) => void;
 }) {
   return (
-    <div className="card">
-      <h3>{title}</h3>
+    <details className="fold" open={keys.some((key) => triggers[key])}>
+      <summary>{title}</summary>
       {keys.map((key) => (
-        <label className={`trigger ${triggers[key] ? 'on' : ''}`} key={key}>
-          <input
-            type="checkbox"
-            checked={Boolean(triggers[key])}
-            onChange={(e) => onToggle(key, e.target.checked)}
-          />
+        <label className="check" key={key}>
+          <input type="checkbox" checked={Boolean(triggers[key])} onChange={(e) => onToggle(key, e.target.checked)} />
           <span>
             <strong>{TRIGGER_LABELS[key]}</strong>
             {reasons[key] && <small>{reasons[key]}</small>}
-            {justifications[key] && <small> Override: {justifications[key]}</small>}
-            {(MANUAL_TRIGGER_KEYS as readonly string[]).includes(key) && <small> Manual trigger</small>}
+            {justifications[key] && <small>Override: {justifications[key]}</small>}
+            {(MANUAL_TRIGGER_KEYS as readonly string[]).includes(key) && <small>You decide this one.</small>}
           </span>
         </label>
       ))}
-    </div>
+    </details>
   );
 }
 
@@ -1030,10 +936,8 @@ function ContainmentView({
   const form = PHYSICAL_FORM_TYPES.find((f) => f.name === state.selectedForm) ?? PHYSICAL_FORM_TYPES[2];
   const release = PIF_RELEASE_TYPES.find((r) => r.name === state.selectedPifRelease) ?? PIF_RELEASE_TYPES[2];
   const occupancy = OCCUPANCY_TYPES.find((o) => o.name === state.selectedOccupancy) ?? OCCUPANCY_TYPES[1];
-  const dispersibility =
-    DISPERSIBILITY_TYPES.find((d) => d.name === state.selectedDispersibility) ?? DISPERSIBILITY_TYPES[0];
+  const dispersibility = DISPERSIBILITY_TYPES.find((d) => d.name === state.selectedDispersibility) ?? DISPERSIBILITY_TYPES[0];
   const special = SPECIAL_FORM_TYPES.find((s) => s.name === state.selectedSpecialForm) ?? SPECIAL_FORM_TYPES[0];
-
   const activity = state.useContaminationInput
     ? activityFromContamination(Number(state.contamination), Number(state.area), state.areaInCm2)
     : Number(state.totalActivity) || null;
@@ -1042,323 +946,206 @@ function ContainmentView({
   const fa = Number(state.fa);
   const fr = Number(state.fr);
   const uncertainty = Number(state.uncertainty) || 1;
-  const pif = computePif({
-    r: release.value,
-    c: confinement.pifC,
-    d: dispersibility.value,
-    o: occupancy.value,
-    s: special.value,
-    u: uncertainty,
-  });
-  const result =
-    activity && volume && mixing && fa && fr
-      ? computeContainment({
-          activity,
-          volume,
-          mixing,
-          fa,
-          fr,
-          uncertainty,
-          rows: state.sourceTerm.map((r) => ({ fraction: r.fraction, dac: r.dac })),
-          pif,
-        })
-      : null;
+  const pif = computePif({ r: release.value, c: confinement.pifC, d: dispersibility.value, o: occupancy.value, s: special.value, u: uncertainty });
+  const result = activity && volume && mixing && fa && fr
+    ? computeContainment({
+        activity, volume, mixing, fa, fr, uncertainty,
+        rows: state.sourceTerm.map((r) => ({ fraction: r.fraction, dac: r.dac })),
+        pif,
+      })
+    : null;
   const fractionSum = state.sourceTerm.reduce((s, r) => s + r.fraction, 0);
-  const faError = fa < confinement.minFa || fa > confinement.maxFa;
-  const frError = fr < form.minFr || fr > form.maxFr;
-
   const set = (patch: Partial<ContainmentState>) => onChange({ ...state, ...patch });
+  const sof = result?.sumOfFractions ?? 0;
+  const containLevel: '' | 'warn' | 'danger' = result?.isSufficient == null ? '' : result.isSufficient ? '' : 'danger';
+  const bioFraction = result?.bioassayThreshold ? (activity ?? 0) / result.bioassayThreshold : 0;
+  const bioLevel: '' | 'warn' | 'danger' = result?.bioassayRequired ? 'danger' : bioFraction > 0.5 ? 'warn' : '';
+
+  const telemetry = (
+    <>
+      <div className={`hero ${containLevel}`}>
+        <div className="hero-label">Containment</div>
+        <div className="hero-value">{result?.sumOfFractions != null ? result.sumOfFractions.toExponential(2) : '—'}</div>
+        <div className="hero-unit">sum of fractions</div>
+      </div>
+      <div className="stat-grid">
+        <div className={`stat ${bioLevel}`}>
+          <span>Bioassay threshold</span>
+          <strong>{result?.bioassayThreshold != null ? result.bioassayThreshold.toExponential(2) : '—'}</strong>
+          <span>µCi</span>
+        </div>
+        <div className="stat">
+          <span>PIF</span>
+          <strong>{pif.toExponential(2)}</strong>
+        </div>
+      </div>
+      <TriggerBar
+        label="Containment sufficiency"
+        status={result?.isSufficient == null ? 'Need more inputs' : result.isSufficient ? 'Sufficient' : 'Not sufficient'}
+        note="Sufficient when room air stays at or below 2% of a DAC."
+        fraction={sof / SUM_OF_FRACTIONS_LIMIT}
+        level={containLevel === 'danger' ? 'danger' : sof / SUM_OF_FRACTIONS_LIMIT > 0.5 ? 'warn' : ''}
+      />
+      <TriggerBar
+        label="Bioassay — 2% ALI"
+        status={result?.bioassayRequired == null ? 'Need a release path' : result.bioassayRequired ? 'Required' : 'Not required'}
+        note="Required when the activity that can be released exceeds 2% of the annual limit on intake."
+        fraction={bioFraction}
+        level={bioLevel}
+      />
+      <details className="formula">
+        <summary>10 CFR 835 formulas and assumptions</summary>
+        <pre>{`Sum of fractions = Σ (activity × fraction × fr × fa × U) / (2000 × volume × mixing × DAC)
+Limit = 0.02 (2% of a DAC)
+PIF = R × C × D × O × S × U × 1e-6 = ${pif.toExponential(3)}
+ALI (µCi) = DAC × 2.4e9 mL
+Bioassay threshold = 0.02 / (PIF × Σ fraction/ALI)`}</pre>
+      </details>
+    </>
+  );
 
   return (
     <div className="containment">
       <main className="main">
-        <div className="compact-readout">
-          <Metric label="PIF" value={pif.toExponential(2)} />
-          <Metric
-            label="Sum of fractions"
-            value={result?.sumOfFractions != null ? result.sumOfFractions.toExponential(3) : '—'}
-            level={result?.isSufficient == null ? undefined : result.isSufficient ? 'ok' : 'danger'}
-          />
-          <Metric
-            label="Bioassay threshold"
-            value={result?.bioassayThreshold != null ? result.bioassayThreshold.toExponential(3) : '—'}
-            unit="µCi"
-          />
-        </div>
-        <div className="card">
-          <h3>Confinement</h3>
-          <div className="choice-row">
-            {CONFINEMENT_TYPES.map((c) => (
-              <button
-                key={c.name}
-                className={`choice ${state.selectedConfinement === c.name ? 'active' : ''}`}
-                onClick={() => set({ selectedConfinement: c.name, fa: String(c.defaultFa) })}
-              >
-                {c.name} · C={c.pifC}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="card">
-          <h3>Source term and activity</h3>
+        <div className="telemetry-mobile"><div className="telemetry-card">{telemetry}</div></div>
+        <section className="card">
+          <h3>What is in the room?</h3>
+          <p className="lede">Enter the activity directly, or calculate it from a contamination survey.</p>
           <div className="choice-row" style={{ marginBottom: 12 }}>
-            <button
-              className={`choice ${!state.useContaminationInput ? 'active' : ''}`}
-              onClick={() => set({ useContaminationInput: false })}
-            >
-              Direct activity
-            </button>
-            <button
-              className={`choice ${state.useContaminationInput ? 'active' : ''}`}
-              onClick={() => set({ useContaminationInput: true })}
-            >
-              Contamination
-            </button>
+            <button className={`choice ${!state.useContaminationInput ? 'active' : ''}`} onClick={() => set({ useContaminationInput: false })}>Activity</button>
+            <button className={`choice ${state.useContaminationInput ? 'active' : ''}`} onClick={() => set({ useContaminationInput: true })}>From a survey</button>
           </div>
           {state.useContaminationInput ? (
-            <div className="grid-3">
+            <div className="grid-2">
               <div className="stack">
-                <label>Contamination (dpm/100 cm²)</label>
+                <label>Loose activity <span className="unit">dpm/100 cm²</span></label>
                 <input className="num" value={state.contamination} onChange={(e) => set({ contamination: e.target.value })} />
               </div>
               <div className="stack">
-                <label>Area ({state.areaInCm2 ? 'cm²' : 'ft²'})</label>
+                <label>Area <span className="unit">{state.areaInCm2 ? 'cm²' : 'ft²'}</span></label>
                 <input className="num" value={state.area} onChange={(e) => set({ area: e.target.value })} />
               </div>
-              <div className="stack">
-                <label>Area unit</label>
-                <div className="choice-row">
-                  <button
-                    className={`choice ${!state.areaInCm2 ? 'active' : ''}`}
-                    onClick={() => {
-                      if (!state.areaInCm2) return;
-                      const entered = Number(state.area);
-                      set({
-                        areaInCm2: false,
-                        area: entered > 0 ? formatArea(convertArea(entered, false)) : state.area,
-                      });
-                    }}
-                  >
-                    ft²
-                  </button>
-                  <button
-                    className={`choice ${state.areaInCm2 ? 'active' : ''}`}
-                    onClick={() => {
-                      if (state.areaInCm2) return;
-                      const entered = Number(state.area);
-                      set({
-                        areaInCm2: true,
-                        area: entered > 0 ? formatArea(convertArea(entered, true)) : state.area,
-                      });
-                    }}
-                  >
-                    cm²
-                  </button>
-                </div>
+              <div className="choice-row">
+                <button className={`choice ${!state.areaInCm2 ? 'active' : ''}`} onClick={() => {
+                  if (!state.areaInCm2) return;
+                  const entered = Number(state.area);
+                  set({ areaInCm2: false, area: entered > 0 ? formatArea(convertArea(entered, false)) : state.area });
+                }}>ft²</button>
+                <button className={`choice ${state.areaInCm2 ? 'active' : ''}`} onClick={() => {
+                  if (state.areaInCm2) return;
+                  const entered = Number(state.area);
+                  set({ areaInCm2: true, area: entered > 0 ? formatArea(convertArea(entered, true)) : state.area });
+                }}>cm²</button>
               </div>
-              <div className="notice">Calculated activity: {activity != null ? `${activity.toExponential(3)} µCi` : '—'}</div>
+              <p className="quiet">Activity {activity != null ? `${activity.toExponential(3)} µCi` : '—'}</p>
             </div>
           ) : (
             <div className="stack">
-              <label>Total activity (µCi)</label>
+              <label>Total activity <span className="unit">µCi</span></label>
               <input className="num" value={state.totalActivity} onChange={(e) => set({ totalActivity: e.target.value })} />
             </div>
           )}
-
+          <div style={{ height: 12 }} />
           {state.sourceTerm.map((row, i) => (
-            <div className="nuclide-row" key={i} style={{ marginTop: 8 }}>
-              <input
-                list="nuclide-options"
-                placeholder="Nuclide"
-                value={row.name}
-                onChange={(e) => {
-                  const sourceTerm = state.sourceTerm.slice();
-                  const name = e.target.value;
-                  sourceTerm[i] = { ...row, name, dac: lookupDac(name) ?? 0 };
-                  set({ sourceTerm });
-                }}
-              />
-              <input
-                className="num"
-                placeholder="Fraction"
-                value={row.fraction}
-                onChange={(e) => {
-                  const sourceTerm = state.sourceTerm.slice();
-                  sourceTerm[i] = { ...row, fraction: Number(e.target.value) || 0 };
-                  set({ sourceTerm });
-                }}
-              />
-              <input className="num" readOnly value={row.dac ? formatSci(row.dac) : '—'} />
-              <button
-                className="btn"
-                onClick={() => set({ sourceTerm: state.sourceTerm.filter((_, idx) => idx !== i) })}
-              >
-                Remove
-              </button>
+            <div className="nuclide-row" key={i}>
+              <input list="nuclide-options" placeholder="Nuclide" value={row.name} onChange={(e) => {
+                const sourceTerm = state.sourceTerm.slice();
+                sourceTerm[i] = { ...row, name: e.target.value, dac: lookupDac(e.target.value) ?? 0 };
+                set({ sourceTerm });
+              }} />
+              <input className="num" placeholder="Fraction" aria-label="Fraction" value={row.fraction || ''} onChange={(e) => {
+                const sourceTerm = state.sourceTerm.slice();
+                sourceTerm[i] = { ...row, fraction: Number(e.target.value) || 0 };
+                set({ sourceTerm });
+              }} />
+              <input className="num" readOnly value={row.dac ? formatSci(row.dac) : ''} placeholder="DAC" />
+              <button className="btn" onClick={() => set({ sourceTerm: state.sourceTerm.filter((_, idx) => idx !== i) })}>Remove</button>
             </div>
           ))}
-          <button
-            className="btn"
-            onClick={() => set({ sourceTerm: [...state.sourceTerm, { name: '', fraction: 0, dac: 0 }] })}
-          >
-            Add source term row
-          </button>
-          {Math.abs(fractionSum - 1) > 0.001 && (
-            <div className="notice warn" style={{ marginTop: 10 }}>
-              Source-term fractions sum to {fractionSum.toFixed(3)}; they should total 1.000.
-            </div>
+          <button className="btn" onClick={() => set({ sourceTerm: [...state.sourceTerm, { name: '', fraction: 0, dac: 0 }] })}>Add nuclide</button>
+          {Math.abs(fractionSum - 1) > 0.001 && state.sourceTerm.some((r) => r.fraction > 0) && (
+            <div className="notice warn" style={{ marginTop: 10 }}>Fractions add up to {fractionSum.toFixed(2)}. They should add up to 1.</div>
           )}
-        </div>
+        </section>
 
-        <div className="card">
-          <h3>Release and room</h3>
-          <div className="stack">
-            <label>Physical form</label>
-            <div className="choice-row">
-              {PHYSICAL_FORM_TYPES.map((f) => (
-                <button
-                  key={f.name}
-                  className={`choice ${state.selectedForm === f.name ? 'active' : ''}`}
-                  onClick={() => set({ selectedForm: f.name, fr: String(f.defaultFr) })}
-                >
-                  {f.name}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="grid-3" style={{ marginTop: 10 }}>
+        <details className="fold">
+          <summary>Enclosure, room, and release <Hint text="These set how much of the activity can reach the air. Defaults match an open bench with liquid." /></summary>
+          <div className="grid-2">
             <div className="stack">
-              <label>Volume (cm³)</label>
+              <label>Enclosure</label>
+              <select value={state.selectedConfinement} onChange={(e) => {
+                const match = CONFINEMENT_TYPES.find((c) => c.name === e.target.value);
+                set({ selectedConfinement: e.target.value, fa: match ? String(match.defaultFa) : state.fa });
+              }}>
+                {CONFINEMENT_TYPES.map((c) => <option key={c.name}>{c.name}</option>)}
+              </select>
+            </div>
+            <div className="stack">
+              <label>Physical form <Hint text="Volatiles release fully. Powders and liquids release less." /></label>
+              <select value={state.selectedForm} onChange={(e) => {
+                const match = PHYSICAL_FORM_TYPES.find((f) => f.name === e.target.value);
+                set({ selectedForm: e.target.value, fr: match ? String(match.defaultFr) : state.fr });
+              }}>
+                {PHYSICAL_FORM_TYPES.map((f) => <option key={f.name}>{f.name}</option>)}
+              </select>
+            </div>
+            <div className="stack">
+              <label>Release fraction (fr) <Hint text="The share of the material that can leave its form." /></label>
+              <input className="num" value={state.fr} onChange={(e) => set({ fr: e.target.value })} />
+            </div>
+            <div className="stack">
+              <label>Airborne fraction (fa)</label>
+              <input className="num" value={state.fa} onChange={(e) => set({ fa: e.target.value })} />
+            </div>
+            <div className="stack">
+              <label>Room volume <span className="unit">cm³</span></label>
               <input className="num" value={state.volume} onChange={(e) => set({ volume: e.target.value })} />
             </div>
             <div className="stack">
-              <label>Mixing factor</label>
+              <label>Mixing</label>
               <input className="num" value={state.mixing} onChange={(e) => set({ mixing: e.target.value })} />
+            </div>
+            <div className="stack">
+              <label>How it gets out</label>
+              <select value={state.selectedPifRelease} onChange={(e) => set({ selectedPifRelease: e.target.value })}>
+                {PIF_RELEASE_TYPES.map((r) => <option key={r.name}>{r.name}</option>)}
+              </select>
+            </div>
+            <div className="stack">
+              <label>How often</label>
+              <select value={state.selectedOccupancy} onChange={(e) => set({ selectedOccupancy: e.target.value })}>
+                {OCCUPANCY_TYPES.map((o) => <option key={o.name}>{o.name}</option>)}
+              </select>
+            </div>
+            <div className="stack">
+              <label>Extra dispersible</label>
+              <select value={state.selectedDispersibility} onChange={(e) => set({ selectedDispersibility: e.target.value })}>
+                {DISPERSIBILITY_TYPES.map((d) => <option key={d.name}>{d.name}</option>)}
+              </select>
+            </div>
+            <div className="stack">
+              <label>Special form</label>
+              <select value={state.selectedSpecialForm} onChange={(e) => set({ selectedSpecialForm: e.target.value })}>
+                {SPECIAL_FORM_TYPES.map((s) => <option key={s.name}>{s.name}</option>)}
+              </select>
             </div>
             <div className="stack">
               <label>Uncertainty</label>
               <input className="num" value={state.uncertainty} onChange={(e) => set({ uncertainty: e.target.value })} />
             </div>
-            <div className="stack">
-              <label>Airborne release fraction fa</label>
-              <input className="num" value={state.fa} onChange={(e) => set({ fa: e.target.value })} />
-            </div>
-            <div className="stack">
-              <label>Release fraction fr</label>
-              <input className="num" value={state.fr} onChange={(e) => set({ fr: e.target.value })} />
-            </div>
           </div>
-          {faError && <div className="notice warn" style={{ marginTop: 10 }}>fa is outside the range for this confinement.</div>}
-          {frError && <div className="notice warn" style={{ marginTop: 10 }}>fr is outside the range for this physical form.</div>}
           {Number(state.fr) === form.minFr && (
-            <div className="stack" style={{ marginTop: 10 }}>
-              <label>Justification for minimum release fraction</label>
-              <textarea
-                rows={3}
-                value={state.frJustification}
-                onChange={(e) => set({ frJustification: e.target.value })}
-              />
+            <div className="stack" style={{ marginTop: 12 }}>
+              <label>Why the lowest release fraction</label>
+              <textarea value={state.frJustification} onChange={(e) => set({ frJustification: e.target.value })} />
             </div>
           )}
-        </div>
-
-        <div className="card">
-          <h3>PIF factors</h3>
-          <div className="stack">
-            <label>Release type (R)</label>
-            <div className="choice-row">
-              {PIF_RELEASE_TYPES.map((r) => (
-                <button
-                  key={r.name}
-                  className={`choice ${state.selectedPifRelease === r.name ? 'active' : ''}`}
-                  onClick={() => set({ selectedPifRelease: r.name })}
-                >
-                  {r.name} · {r.value}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="grid-3" style={{ marginTop: 10 }}>
-            <div className="stack">
-              <label>Occupancy (O)</label>
-              <select value={state.selectedOccupancy} onChange={(e) => set({ selectedOccupancy: e.target.value })}>
-                {OCCUPANCY_TYPES.map((o) => (
-                  <option key={o.name}>{o.name}</option>
-                ))}
-              </select>
-            </div>
-            <div className="stack">
-              <label>Dispersibility (D)</label>
-              <select
-                value={state.selectedDispersibility}
-                onChange={(e) => set({ selectedDispersibility: e.target.value })}
-              >
-                {DISPERSIBILITY_TYPES.map((d) => (
-                  <option key={d.name}>{d.name}</option>
-                ))}
-              </select>
-            </div>
-            <div className="stack">
-              <label>Special form (S)</label>
-              <select value={state.selectedSpecialForm} onChange={(e) => set({ selectedSpecialForm: e.target.value })}>
-                {SPECIAL_FORM_TYPES.map((s) => (
-                  <option key={s.name}>{s.name}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <details className="formula">
-            <summary>Containment and bioassay formulas</summary>
-            <pre>{`SOF = Σ (activity × fraction × fr × fa × U) / (2000 × volume × mixing × DAC)
-Containment is sufficient when SOF ≤ ${SUM_OF_FRACTIONS_LIMIT}.
-PIF = R × C × D × O × S × U × 1e-6
-Bioassay threshold = 0.02 / (PIF × Σ fraction/ALI)
-ALI = DAC × 2.4e9 mL`}</pre>
-          </details>
-        </div>
+        </details>
         <datalist id="nuclide-options">
-          {NUCLIDE_NAMES.map((name) => (
-            <option key={name} value={name} />
-          ))}
+          {NUCLIDE_NAMES.map((name) => <option key={name} value={name} />)}
         </datalist>
       </main>
-      <aside className="readout">
-        <div className="section-kicker">Containment readout</div>
-        <Metric label="PIF" value={pif.toExponential(2)} />
-        <Metric
-          label="Sum of fractions"
-          value={result?.sumOfFractions != null ? result.sumOfFractions.toExponential(3) : '—'}
-          level={
-            result?.isSufficient == null ? undefined : result.isSufficient ? 'ok' : 'danger'
-          }
-          pct={result?.sumOfFractions != null ? result.sumOfFractions / SUM_OF_FRACTIONS_LIMIT : undefined}
-        />
-        <div className={`notice ${result?.isSufficient == null ? '' : result.isSufficient ? 'ok' : 'danger'}`}>
-          {result?.isSufficient == null
-            ? 'Containment not evaluable yet'
-            : result.isSufficient
-              ? 'Containment is sufficient'
-              : 'Containment is not sufficient'}
-        </div>
-        <Metric
-          label="Bioassay threshold"
-          value={result?.bioassayThreshold != null ? result.bioassayThreshold.toExponential(3) : '—'}
-          unit="µCi"
-        />
-        <div
-          className={`notice ${
-            result?.bioassayRequired == null ? '' : result.bioassayRequired ? 'warn' : 'ok'
-          }`}
-          style={{ marginTop: 8 }}
-        >
-          {result?.bioassayRequired == null
-            ? 'Bioassay not evaluable yet'
-            : result.bioassayRequired
-              ? 'Bioassay required'
-              : 'Bioassay not required'}
-        </div>
-      </aside>
+      <aside className="telemetry">{telemetry}</aside>
     </div>
   );
 }
